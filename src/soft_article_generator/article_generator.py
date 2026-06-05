@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .ai_client import chat_completion
 from .config import AIConfig
+from .memory import build_memory_prompt
 
 ARTICLE_STYLES = {
     "自然随笔": "像写日记或朋友圈一样随意自然",
@@ -127,6 +128,9 @@ def generate_article(
     style_desc = ARTICLE_STYLES.get(style, "自然真实")
     image_section = _build_image_section(image_descriptions or [])
 
+    # 构建历史记忆段落
+    memory_section = build_memory_prompt()
+
     prompt = USER_PROMPT_TEMPLATE.format(
         title=title,
         style=style,
@@ -136,6 +140,9 @@ def generate_article(
         product_name=product_name,
         product_description=product_description,
     )
+
+    if memory_section:
+        prompt = prompt + "\n\n" + memory_section
 
     article = chat_completion(
         config,

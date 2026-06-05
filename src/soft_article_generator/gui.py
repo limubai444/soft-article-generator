@@ -13,6 +13,7 @@ import customtkinter as ctk
 from PIL import Image
 
 from .article_generator import ARTICLE_STYLES, generate_article
+from .memory import add_memory, extract_key_points, extract_keywords_from_article
 from .config import ProductConfig, get_qiniu_config, get_text_config, get_vision_config
 from .formatter import format_markdown, format_plain_text
 from .preview import MarkdownPreview
@@ -551,9 +552,33 @@ class App(ctk.CTk):
         # 更新渲染预览
         self._refresh_preview()
 
+        # 保存记忆
+        self._save_memory(article)
+
         # 自动切换到预览标签
         self.output_tabview.set("渲染预览")
         self._set_status("文章生成完成")
+
+    def _save_memory(self, article: str) -> None:
+        """生成后自动保存文章摘要到记忆库"""
+        try:
+            title = self.entry_title.get().strip() or "无标题"
+            style = self.style_var.get()
+            product_name = self.entry_name.get().strip()
+            keywords = extract_keywords_from_article(article)
+            key_points = extract_key_points(article)
+            image_count = len(self.selected_images)
+
+            add_memory(
+                title=title,
+                style=style,
+                keywords=keywords,
+                key_points=key_points,
+                product_name=product_name,
+                image_count=image_count,
+            )
+        except Exception:
+            pass  # 记忆保存失败不影响主流程
 
     def _on_article_error(self, error: str) -> None:
         self.btn_gen_article.configure(state="normal", text="生成文章")
