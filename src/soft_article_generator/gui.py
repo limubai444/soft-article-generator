@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -13,11 +14,12 @@ from PIL import Image
 
 from .article_generator import ARTICLE_STYLES, generate_article
 from .config import ProductConfig, get_qiniu_config, get_text_config, get_vision_config
-from .formatter import format_markdown, format_plain_text, format_wechat
+from .formatter import format_markdown, format_plain_text
 from .preview import MarkdownPreview
 from .qiniu_upload import upload_images
 from .topic_generator import ARTICLE_TYPES, generate_topics
 from .vision import analyze_images
+from .wechat_html import save_wechat_preview
 
 ctk.set_appearance_mode("system")
 ctk.set_default_color_theme("blue")
@@ -674,14 +676,25 @@ class App(ctk.CTk):
         messagebox.showerror("上传失败", f"七牛云上传出错:\n{error}")
 
     def _copy_wechat(self) -> None:
+        """生成微信公众号格式的 HTML 并在浏览器中打开"""
         article = self._get_current_article()
         if not article:
             self._set_status("没有可复制的内容")
             return
-        formatted = format_wechat(article)
-        self.clipboard_clear()
-        self.clipboard_append(formatted)
-        self._set_status("已复制微信格式到剪贴板（建议粘贴到 mdnice.com 转换）")
+
+        self._set_status("正在生成微信格式...")
+
+        # 构建图片 URL 映射（如果有七牛云 URL）
+        image_urls: dict[str, str] | None = None
+        image_paths = list(self.selected_images) if self.selected_images else None
+
+        html_path = save_wechat_preview(
+            article,
+            image_paths=image_paths,
+            image_urls=image_urls,
+        )
+        webbrowser.open(f"file:///{html_path}")
+        self._set_status("已在浏览器中打开微信格式预览，点击页面上的「复制全文」按钮复制")
 
     def _copy_plain_text(self) -> None:
         article = self._get_current_article()
