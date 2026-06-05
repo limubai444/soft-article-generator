@@ -8,6 +8,9 @@ AI 驱动的内容营销文章生成器。结合视觉 AI 和文本 AI，根据�
 - **智能图片分析**：通过视觉 AI 自动识别和描述图片内容
 - **自然文章生成**：结合图片分析 + 文案素材，生成去 AI 味的自然文章
 - **多格式导出**：支持 Markdown、纯文本、微信公众号格式
+- **Markdown 实时预览**：生成后即时看到渲染效果和内嵌图片
+- **智能图片排序**：AI 根据图片内容和叙事逻辑自动安排图片位置
+- **七牛云图片上传**：复制 MD 时自动上传图片到七牛云 CDN，获取线上链接
 - **产品配置持久化**：产品信息保存到本地，无需重复输入
 - **桌面 GUI**：基于 CustomTkinter 的现代界面
 
@@ -39,6 +42,12 @@ VISION_AI_MODEL=qwen-vl-max
 TEXT_AI_BASE_URL=https://api.deepseek.com/v1
 TEXT_AI_API_KEY=sk-your-key
 TEXT_AI_MODEL=deepseek-chat
+
+# 七牛云（可选，用于图片上传）
+QINIU_ACCESS_KEY=your-access-key
+QINIU_SECRET_KEY=your-secret-key
+QINIU_BUCKET=your-bucket-name
+QINIU_DOMAIN=cdn.example.com
 ```
 
 > 支持任何兼容 OpenAI API 格式的服务商。
@@ -77,7 +86,8 @@ soft-article-generator
 
 ### 导出格式
 
-- **复制 Markdown**：适用于博客、GitHub、知乎等支持 Markdown 的平台
+- **复制 MD**：适用于博客、GitHub、知乎等支持 Markdown 的平台
+- **复制 MD（上传七牛）**：自动上传图片到七牛云 CDN，替换为线上链接后复制
 - **复制（微信）**：适用于微信公众号，建议粘贴到 [mdnice](https://mdnice.com) 转换排版后再发布
 - **复制纯文本**：适用于不支持富文本的平台
 - **保存文件**：保存为 `.md` 文件
@@ -105,6 +115,8 @@ src/soft_article_generator/
 ├── topic_generator.py   # 话题标题生成器
 ├── article_generator.py # 文章生成模块（含去 AI 味提示词）
 ├── formatter.py         # 输出格式化
+├── preview.py           # Markdown 渲染预览组件
+├── qiniu_upload.py      # 七牛云图片上传
 └── gui.py               # 桌面 GUI 界面
 ```
 

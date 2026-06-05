@@ -53,6 +53,28 @@ class ProductConfig:
         return cls()
 
 
+@dataclass
+class QiniuConfig:
+    """七牛云存储配置"""
+
+    access_key: str = ""
+    secret_key: str = ""
+    bucket: str = ""
+    domain: str = ""
+
+    def is_valid(self) -> bool:
+        return bool(self.access_key and self.secret_key and self.bucket and self.domain)
+
+
+def get_qiniu_config() -> QiniuConfig:
+    return QiniuConfig(
+        access_key=os.getenv("QINIU_ACCESS_KEY", ""),
+        secret_key=os.getenv("QINIU_SECRET_KEY", ""),
+        bucket=os.getenv("QINIU_BUCKET", ""),
+        domain=os.getenv("QINIU_DOMAIN", ""),
+    )
+
+
 def get_vision_config() -> AIConfig:
     return AIConfig(
         base_url=os.getenv("VISION_AI_BASE_URL", ""),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import os
+import re
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -12,8 +12,10 @@ import customtkinter as ctk
 from PIL import Image
 
 from .article_generator import ARTICLE_STYLES, generate_article
-from .config import ProductConfig, get_text_config, get_vision_config
+from .config import ProductConfig, get_qiniu_config, get_text_config, get_vision_config
 from .formatter import format_markdown, format_plain_text, format_wechat
+from .preview import MarkdownPreview
+from .qiniu_upload import upload_images
 from .topic_generator import ARTICLE_TYPES, generate_topics
 from .vision import analyze_images
 
@@ -28,8 +30,8 @@ class App(ctk.CTk):
         super().__init__()
 
         self.title("软文生成工具 v1.0")
-        self.geometry("1150x780")
-        self.minsize(950, 650)
+        self.geometry("1200x800")
+        self.minsize(1000, 680)
 
         self.selected_images: list[str] = []
         self.image_descriptions: list[dict[str, str]] = []
@@ -155,7 +157,7 @@ class App(ctk.CTk):
         # 左侧输入区
         left = ctk.CTkFrame(parent)
         left.grid(row=0, column=0, padx=(8, 4), pady=8, sticky="nsew")
-        left.grid_rowconfigure(5, weight=1)
+        left.grid_rowconfigure(6, weight=1)
         left.grid_columnconfigure(0, weight=1)
 
         # 标题
@@ -181,9 +183,9 @@ class App(ctk.CTk):
         self.lbl_img_count = ctk.CTkLabel(img_ctrl, text="已选: 0 张", text_color="gray")
         self.lbl_img_count.pack(side="left", padx=8)
 
-        # 图片缩略图区域
+        # 图片缩略图区域（加大显示）
         self.frm_thumbnails = ctk.CTkScrollableFrame(
-            left, height=90, orientation="horizontal",
+            left, height=130, orientation="horizontal",
         )
         self.frm_thumbnails.grid(row=3, column=0, padx=12, pady=(2, 8), sticky="ew")
 
@@ -204,7 +206,6 @@ class App(ctk.CTk):
         )
         self.txt_copy = ctk.CTkTextbox(left, font=ctk.CTkFont(size=13))
         self.txt_copy.grid(row=6, column=0, padx=12, pady=(2, 8), sticky="nsew")
-        left.grid_rowconfigure(6, weight=1)
 
         # 生成按钮
         btn_frame = ctk.CTkFrame(left, fg_color="transparent")
@@ -224,45 +225,71 @@ class App(ctk.CTk):
 
         # 输出标题和操作按钮
         out_header = ctk.CTkFrame(right, fg_color="transparent")
-        out_header.grid(row=0, column=0, padx=12, pady=(12, 4), sticky="ew")
+        out_header.grid(row=0, column=0, padx=8, pady=(8, 2), sticky="ew")
 
         ctk.CTkLabel(
             out_header, text="生成结果", font=ctk.CTkFont(size=14, weight="bold"),
         ).pack(side="left")
 
         self.btn_save = ctk.CTkButton(
-            out_header, text="保存文件", width=80, fg_color="gray",
+            out_header, text="保存文件", width=70, fg_color="gray",
             command=self._save_article,
         )
-        self.btn_save.pack(side="right", padx=4)
+        self.btn_save.pack(side="right", padx=3)
 
         self.btn_copy_text = ctk.CTkButton(
-            out_header, text="复制纯文本", width=90, fg_color="gray",
+            out_header, text="复制纯文本", width=80, fg_color="gray",
             command=self._copy_plain_text,
         )
-        self.btn_copy_text.pack(side="right", padx=4)
+        self.btn_copy_text.pack(side="right", padx=3)
 
         self.btn_copy_wechat = ctk.CTkButton(
-            out_header, text="复制(微信)", width=90, fg_color="#07C160",
+            out_header, text="复制(微信)", width=80, fg_color="#07C160",
             command=self._copy_wechat,
         )
-        self.btn_copy_wechat.pack(side="right", padx=4)
+        self.btn_copy_wechat.pack(side="right", padx=3)
+
+        self.btn_copy_md_qiniu = ctk.CTkButton(
+            out_header, text="复制MD(上传七牛)", width=110, fg_color="#e6393f",
+            command=self._copy_md_qiniu,
+        )
+        self.btn_copy_md_qiniu.pack(side="right", padx=3)
 
         self.btn_copy_md = ctk.CTkButton(
-            out_header, text="复制Markdown", width=100,
+            out_header, text="复制MD", width=65,
             command=self._copy_markdown,
         )
-        self.btn_copy_md.pack(side="right", padx=4)
+        self.btn_copy_md.pack(side="right", padx=3)
 
         self.btn_regen = ctk.CTkButton(
-            out_header, text="重新生成", width=80, fg_color="orange",
+            out_header, text="重新生成", width=70, fg_color="orange",
             command=self._on_generate_article,
         )
-        self.btn_regen.pack(side="right", padx=4)
+        self.btn_regen.pack(side="right", padx=3)
 
-        # 文章输出区
-        self.txt_output = ctk.CTkTextbox(right, font=ctk.CTkFont(size=13), wrap="word")
-        self.txt_output.grid(row=1, column=0, padx=12, pady=(4, 12), sticky="nsew")
+        # 输出区：源码 + 渲染预览 双标签
+        self.output_tabview = ctk.CTkTabview(right, height=0)
+        self.output_tabview.grid(row=1, column=0, padx=8, pady=(2, 8), sticky="nsew")
+
+        tab_source = self.output_tabview.add("Markdown 源码")
+        tab_preview = self.output_tabview.add("渲染预览")
+
+        # 源码标签
+        tab_source.grid_columnconfigure(0, weight=1)
+        tab_source.grid_rowconfigure(0, weight=1)
+        self.txt_output = ctk.CTkTextbox(
+            tab_source, font=ctk.CTkFont(size=13), wrap="word",
+        )
+        self.txt_output.grid(row=0, column=0, sticky="nsew")
+
+        # 渲染预览标签
+        tab_preview.grid_columnconfigure(0, weight=1)
+        tab_preview.grid_rowconfigure(0, weight=1)
+        self.md_preview = MarkdownPreview(tab_preview, bg="white", fg="black")
+        self.md_preview.grid(row=0, column=0, sticky="nsew")
+
+        # 切换到预览标签时自动刷新
+        self.output_tabview.configure(command=self._on_output_tab_change)
 
     # ------------------------------------------------------------------ #
     #  产品配置
@@ -297,15 +324,19 @@ class App(ctk.CTk):
     def _check_api_config(self) -> None:
         vision_cfg = get_vision_config()
         text_cfg = get_text_config()
+        qiniu_cfg = get_qiniu_config()
         missing: list[str] = []
         if not vision_cfg.is_valid():
             missing.append("视觉AI")
         if not text_cfg.is_valid():
             missing.append("文本AI")
+        info_parts: list[str] = []
         if missing:
-            self._set_status(
-                f"警告: {', '.join(missing)} 未配置。请在 .env 文件中设置 API 信息。"
-            )
+            info_parts.append(f"警告: {', '.join(missing)} 未配置")
+        if not qiniu_cfg.is_valid():
+            info_parts.append("七牛云未配置(可选)")
+        if info_parts:
+            self._set_status("。".join(info_parts) + "。请在 .env 文件中设置。")
 
     # ------------------------------------------------------------------ #
     #  话题生成
@@ -404,7 +435,6 @@ class App(ctk.CTk):
 
         self.lbl_img_count.configure(text=f"已选: {len(self.selected_images)} 张")
 
-        # 保持对 CTkImage 的引用，防止被 GC 回收
         if not hasattr(self, "_thumb_refs"):
             self._thumb_refs: list[ctk.CTkImage] = []
         self._thumb_refs.clear()
@@ -415,18 +445,18 @@ class App(ctk.CTk):
 
             try:
                 img = Image.open(path)
-                img.thumbnail((70, 70))
-                ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(70, 70))
+                img.thumbnail((100, 100))
+                ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(100, 100))
                 self._thumb_refs.append(ctk_img)
                 lbl = ctk.CTkLabel(frame, image=ctk_img, text="")
                 lbl.pack(padx=2, pady=(2, 0))
             except Exception:
-                lbl = ctk.CTkLabel(frame, text="[图片]", width=70, height=70)
+                lbl = ctk.CTkLabel(frame, text="[图片]", width=100, height=100)
                 lbl.pack(padx=2, pady=(2, 0))
 
             name = Path(path).name
-            if len(name) > 10:
-                name = name[:8] + ".."
+            if len(name) > 12:
+                name = name[:10] + ".."
             ctk.CTkLabel(frame, text=name, font=ctk.CTkFont(size=10)).pack(pady=0)
 
             btn_rm = ctk.CTkButton(
@@ -512,8 +542,15 @@ class App(ctk.CTk):
         self.btn_gen_article.configure(state="normal", text="生成文章")
         self.btn_regen.configure(state="normal")
 
+        # 更新源码
         self.txt_output.delete("1.0", "end")
         self.txt_output.insert("1.0", article)
+
+        # 更新渲染预览
+        self._refresh_preview()
+
+        # 自动切换到预览标签
+        self.output_tabview.set("渲染预览")
         self._set_status("文章生成完成")
 
     def _on_article_error(self, error: str) -> None:
@@ -521,6 +558,21 @@ class App(ctk.CTk):
         self.btn_regen.configure(state="normal")
         self._set_status(f"生成失败: {error}")
         messagebox.showerror("生成失败", f"文章生成出错:\n{error}")
+
+    # ------------------------------------------------------------------ #
+    #  预览
+    # ------------------------------------------------------------------ #
+
+    def _on_output_tab_change(self) -> None:
+        """切换到预览标签时自动刷新渲染"""
+        if self.output_tabview.get() == "渲染预览":
+            self._refresh_preview()
+
+    def _refresh_preview(self) -> None:
+        """刷新 Markdown 渲染预览"""
+        article = self._get_current_article()
+        if article:
+            self.md_preview.render(article, list(self.selected_images))
 
     # ------------------------------------------------------------------ #
     #  导出与复制
@@ -538,6 +590,88 @@ class App(ctk.CTk):
         self.clipboard_clear()
         self.clipboard_append(formatted)
         self._set_status("已复制 Markdown 格式到剪贴板")
+
+    def _copy_md_qiniu(self) -> None:
+        """上传图片到七牛云后复制 Markdown（图片链接为 CDN 地址）"""
+        article = self._get_current_article()
+        if not article:
+            self._set_status("没有可复制的内容")
+            return
+
+        if not self.selected_images:
+            # 没有图片，直接复制
+            self.clipboard_clear()
+            self.clipboard_append(article)
+            self._set_status("已复制 Markdown（无图片需要上传）")
+            return
+
+        qiniu_cfg = get_qiniu_config()
+        if not qiniu_cfg.is_valid():
+            messagebox.showerror(
+                "配置错误",
+                "七牛云未配置。请在 .env 文件中设置:\n"
+                "QINIU_ACCESS_KEY\nQINIU_SECRET_KEY\n"
+                "QINIU_BUCKET\nQINIU_DOMAIN",
+            )
+            return
+
+        self.btn_copy_md_qiniu.configure(state="disabled", text="上传中...")
+        self._set_status("正在上传图片到七牛云...")
+
+        def worker() -> None:
+            try:
+                def progress(i: int, total: int) -> None:
+                    self.after(
+                        0,
+                        lambda: self._set_status(
+                            f"正在上传图片 ({i + 1}/{total})...",
+                        ),
+                    )
+
+                results = upload_images(
+                    qiniu_cfg, list(self.selected_images), progress,
+                )
+
+                # 替换图片路径为 CDN URL
+                formatted = article
+                for i, item in enumerate(results, 1):
+                    url = item.get("url", "")
+                    if url:
+                        formatted = re.sub(
+                            rf"!\[([^\]]*)\]\(图片{i}\)",
+                            rf"![\1]({url})",
+                            formatted,
+                        )
+
+                self.after(0, lambda: self._on_qiniu_done(formatted, results))
+
+            except Exception as e:
+                self.after(0, lambda: self._on_qiniu_error(str(e)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_qiniu_done(
+        self, formatted: str, results: list[dict[str, str]],
+    ) -> None:
+        self.btn_copy_md_qiniu.configure(state="normal", text="复制MD(上传七牛)")
+        errors = [r for r in results if r.get("error")]
+        if errors:
+            err_msg = "\n".join(
+                f"  {Path(r['path']).name}: {r['error']}" for r in errors
+            )
+            messagebox.showwarning("部分上传失败", f"以下图片上传失败:\n{err_msg}")
+
+        self.clipboard_clear()
+        self.clipboard_append(formatted)
+        ok_count = len(results) - len(errors)
+        self._set_status(
+            f"已复制 Markdown（{ok_count}/{len(results)} 张图片已上传到七牛云）",
+        )
+
+    def _on_qiniu_error(self, error: str) -> None:
+        self.btn_copy_md_qiniu.configure(state="normal", text="复制MD(上传七牛)")
+        self._set_status(f"七牛云上传失败: {error}")
+        messagebox.showerror("上传失败", f"七牛云上传出错:\n{error}")
 
     def _copy_wechat(self) -> None:
         article = self._get_current_article()
