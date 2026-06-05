@@ -721,10 +721,78 @@ class App(ctk.CTk):
                 ("所有文件", "*.*"),
             ],
         )
-        if path:
+        if not path:
+            return
+
+        qiniu_cfg = get_qiniu_config()
+        has_images = bool(self.selected_images)
+
+        if has_images and qiniu_cfg.is_valid():
+            self._set_status("正在上传图片到七牛云...")
+
+            def worker() -> None:
+                try:
+                    def progress(i: int, total: int) -> None:
+                        self.after(
+                            0,
+                            lambda: self._set_status(
+                                f"正在上传图片 ({i + 1}/{total})...",
+                            ),
+                        )
+
+                    results = upload_images(
+                        qiniu_cfg, list(self.selected_images), progress,
+                    )
+
+                    formatted = article
+                    for i, item in enumerate(results, 1):
+                        url = item.get("url", "")
+                        if url:
+                            formatted = re.sub(
+                                rf"!\[([^\]]*)\]\(图片{i}\)",
+                                rf"![\1]({url})",
+                                formatted,
+                            )
+
+                    self.after(
+                        0,
+                        lambda: self._on_save_uploaded(path, formatted, results),
+                    )
+                except Exception as e:
+                    self.after(
+                        0,
+                        lambda: self._on_save_fallback(path, article, str(e)),
+                    )
+
+            threading.Thread(target=worker, daemon=True).start()
+        else:
             formatted = format_markdown(article, list(self.selected_images))
             Path(path).write_text(formatted, encoding="utf-8")
             self._set_status(f"文章已保存到: {path}")
+
+    def _on_save_uploaded(
+        self, path: str, formatted: str, results: list[dict[str, str]],
+    ) -> None:
+        Path(path).write_text(formatted, encoding="utf-8")
+        errors = [r for r in results if r.get("error")]
+        ok_count = len(results) - len(errors)
+        if errors:
+            err_names = ", ".join(Path(r["path"]).name for r in errors)
+            self._set_status(
+                f"已保存到 {path}（{ok_count}/{len(results)} 张图片上传成功，"
+                f"失败: {err_names}）",
+            )
+        else:
+            self._set_status(
+                f"已保存到 {path}（{ok_count} 张图片已上传到七牛云）",
+            )
+
+    def _on_save_fallback(
+        self, path: str, article: str, error: str,
+    ) -> None:
+        formatted = format_markdown(article, list(self.selected_images))
+        Path(path).write_text(formatted, encoding="utf-8")
+        self._set_status(f"已保存到 {path}（七牛云上传失败: {error}，使用本地路径）")
 
     # ------------------------------------------------------------------ #
     #  工具方法
