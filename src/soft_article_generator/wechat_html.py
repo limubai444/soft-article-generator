@@ -2,10 +2,15 @@
 
 将 Markdown 转换为带内联样式的 HTML，可直接粘贴到微信公众号编辑器。
 生成的 HTML 页面包含「一键复制」按钮，在浏览器中打开后点击即可复制富文本。
+
+参考实现:
+- neurapress: navigator.clipboard.write + ClipboardItem text/html
+- wxmp: inline CSS styles for WeChat compatibility
 """
 
 from __future__ import annotations
 
+import base64
 import html
 import re
 import tempfile
@@ -19,8 +24,8 @@ S = {
     "section": (
         "font-size:15px;color:#333;line-height:1.8;"
         "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,"
-        "'Helvetica Neue',Arial,sans-serif;word-break:break-word;"
-        "letter-spacing:0.5px;"
+        "'PingFang SC','Hiragino Sans GB','Microsoft YaHei',Arial,sans-serif;"
+        "word-break:break-word;letter-spacing:0.5px;"
     ),
     "h1": (
         "font-size:22px;font-weight:bold;color:#1a1a1a;"
@@ -61,37 +66,90 @@ S = {
     ),
 }
 
+_MIME_MAP = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".svg": "image/svg+xml",
+}
+
 
 # ------------------------------------------------------------------ #
-#  Markdown → 微信 HTML 转换
+#  图片处理
+# ------------------------------------------------------------------ #
+
+def _image_to_data_uri(file_path: str) -> str | None:
+    """将本地图片转为 base64 data URI"""
+    p = Path(file_path)
+    if not p.exists() or not p.is_file():
+        return None
+    mime = _MIME_MAP.get(p.suffix.lower(), "image/png")
+    data = base64.b64encode(p.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{data}"
+
+
+def _resolve_image_src(
+    raw_src: str,
+    image_paths: list[str] | None,
+    image_urls: dict[str, str] | None,
+) -> str:
+    """解析图片源: CDN URL > base64 data URI > 原始路径"""
+    # "图片N" 占位符
+    m = re.match(r"图片(\d+)", raw_src)
+    if m:
+        idx = int(m.group(1)) - 1
+        if image_paths and 0 <= idx < len(image_paths):
+            local_path = image_paths[idx]
+            if image_urls and local_path in image_urls:
+                return image_urls[local_path]
+            data_uri = _image_to_data_uri(local_path)
+            if data_uri:
+                return data_uri
+            return local_path
+
+    # 已经是 URL
+    if raw_src.startswith(("http://", "https://")):
+        return raw_src
+    if raw_src.startswith(("data:", "file:///")):
+        return raw_src
+
+    # 本地路径
+    if image_urls and raw_src in image_urls:
+        return image_urls[raw_src]
+    data_uri = _image_to_data_uri(raw_src)
+    if data_uri:
+        return data_uri
+    return raw_src
+
+
+# ------------------------------------------------------------------ #
+#  Markdown 行内格式处理
 # ------------------------------------------------------------------ #
 
 def _escape(text: str) -> str:
-    """HTML 转义，但保留已处理的 HTML 标签"""
     return html.escape(text, quote=False)
 
 
 def _process_inline(text: str) -> str:
-    """处理行内 Markdown 格式：粗体、斜体、行内代码"""
-    # 行内代码（先处理，避免代码块内的 * 被解析）
+    """处理行内 Markdown: 粗体、斜体、行内代码"""
     text = re.sub(
         r"`([^`]+)`",
         rf'<code style="{S["code"]}">\1</code>',
         text,
     )
-    # 粗斜体
     text = re.sub(
         r"\*\*\*(.+?)\*\*\*",
         rf'<strong style="{S["strong"]}"><em>\1</em></strong>',
         text,
     )
-    # 粗体
     text = re.sub(
         r"\*\*(.+?)\*\*",
         rf'<strong style="{S["strong"]}">\1</strong>',
         text,
     )
-    # 斜体
     text = re.sub(
         r"\*(.+?)\*",
         r"<em>\1</em>",
@@ -100,33 +158,9 @@ def _process_inline(text: str) -> str:
     return text
 
 
-def _resolve_image_src(
-    raw_src: str,
-    image_paths: list[str] | None,
-    image_urls: dict[str, str] | None,
-) -> str:
-    """解析图片源，优先使用 URL，其次本地路径"""
-    # 如果是 "图片N" 占位符
-    m = re.match(r"图片(\d+)", raw_src)
-    if m:
-        idx = int(m.group(1)) - 1
-        if image_paths and 0 <= idx < len(image_paths):
-            local_path = image_paths[idx]
-            # 优先使用上传后的 URL
-            if image_urls and local_path in image_urls:
-                return image_urls[local_path]
-            return Path(local_path).as_uri()
-    # 如果已经是 URL 或路径
-    if raw_src.startswith(("http://", "https://", "file:///")):
-        return raw_src
-    # 尝试作为本地路径
-    p = Path(raw_src)
-    if p.exists():
-        if image_urls and raw_src in image_urls:
-            return image_urls[raw_src]
-        return p.as_uri()
-    return raw_src
-
+# ------------------------------------------------------------------ #
+#  Markdown → 微信 HTML 转换
+# ------------------------------------------------------------------ #
 
 def md_to_wechat_html(
     markdown_text: str,
@@ -135,13 +169,8 @@ def md_to_wechat_html(
 ) -> str:
     """将 Markdown 转换为微信公众号兼容的 HTML（内联样式）
 
-    Args:
-        markdown_text: Markdown 格式的文章
-        image_paths: 本地图片路径列表
-        image_urls: {本地路径: CDN URL} 映射（如七牛云上传后的结果）
-
-    Returns:
-        带内联样式的 HTML 字符串（仅文章内容，不含 <html> 外壳）
+    图片自动转为 base64 data URI 嵌入 HTML，确保复制粘贴到微信时图片不丢失。
+    如果提供了 image_urls (CDN 链接)，优先使用 CDN 链接。
     """
     lines = markdown_text.split("\n")
     html_parts: list[str] = []
@@ -149,25 +178,25 @@ def md_to_wechat_html(
     in_list = False
     list_type = ""
 
+    def _close_list() -> None:
+        nonlocal in_list
+        if in_list:
+            html_parts.append("</ul>" if list_type == "ul" else "</ol>")
+            in_list = False
+
     while i < len(lines):
         line = lines[i]
         stripped = line.strip()
 
         # 空行
         if not stripped:
-            if in_list:
-                close_tag = "</ul>" if list_type == "ul" else "</ol>"
-                html_parts.append(close_tag)
-                in_list = False
+            _close_list()
             i += 1
             continue
 
         # 水平线
         if re.match(r"^[-*_]{3,}\s*$", stripped):
-            if in_list:
-                close_tag = "</ul>" if list_type == "ul" else "</ol>"
-                html_parts.append(close_tag)
-                in_list = False
+            _close_list()
             html_parts.append(f'<hr style="{S["hr"]}"/>')
             i += 1
             continue
@@ -175,10 +204,7 @@ def md_to_wechat_html(
         # 标题
         heading_match = re.match(r"^(#{1,3})\s+(.*)", stripped)
         if heading_match:
-            if in_list:
-                close_tag = "</ul>" if list_type == "ul" else "</ol>"
-                html_parts.append(close_tag)
-                in_list = False
+            _close_list()
             level = len(heading_match.group(1))
             text = _process_inline(_escape(heading_match.group(2)))
             tag = f"h{level}"
@@ -189,10 +215,7 @@ def md_to_wechat_html(
         # 图片
         img_match = re.match(r"!\[([^\]]*)\]\(([^)]+)\)", stripped)
         if img_match:
-            if in_list:
-                close_tag = "</ul>" if list_type == "ul" else "</ol>"
-                html_parts.append(close_tag)
-                in_list = False
+            _close_list()
             alt = _escape(img_match.group(1))
             src = _resolve_image_src(img_match.group(2), image_paths, image_urls)
             html_parts.append(
@@ -206,19 +229,16 @@ def md_to_wechat_html(
             continue
 
         # 引用块
-        if stripped.startswith("> "):
-            if in_list:
-                close_tag = "</ul>" if list_type == "ul" else "</ol>"
-                html_parts.append(close_tag)
-                in_list = False
+        if stripped.startswith(">"):
+            _close_list()
             quote_lines: list[str] = []
             while i < len(lines) and lines[i].strip().startswith(">"):
-                quote_text = lines[i].strip()
-                if quote_text.startswith("> "):
-                    quote_text = quote_text[2:]
-                elif quote_text == ">":
-                    quote_text = ""
-                quote_lines.append(_process_inline(_escape(quote_text)))
+                qt = lines[i].strip()
+                if qt.startswith("> "):
+                    qt = qt[2:]
+                elif qt == ">":
+                    qt = ""
+                quote_lines.append(_process_inline(_escape(qt)))
                 i += 1
             content = "<br/>".join(quote_lines)
             html_parts.append(
@@ -230,9 +250,7 @@ def md_to_wechat_html(
         bullet_match = re.match(r"^[-*+]\s+(.*)", stripped)
         if bullet_match:
             if not in_list or list_type != "ul":
-                if in_list:
-                    close_tag = "</ul>" if list_type == "ul" else "</ol>"
-                    html_parts.append(close_tag)
+                _close_list()
                 html_parts.append(f'<ul style="{S["ul"]}">')
                 in_list = True
                 list_type = "ul"
@@ -245,36 +263,27 @@ def md_to_wechat_html(
         ordered_match = re.match(r"^(\d+)[.)]\s+(.*)", stripped)
         if ordered_match:
             if not in_list or list_type != "ol":
-                if in_list:
-                    close_tag = "</ul>" if list_type == "ul" else "</ol>"
-                    html_parts.append(close_tag)
+                _close_list()
                 html_parts.append(f'<ol style="{S["ol"]}">')
                 in_list = True
                 list_type = "ol"
-            item_text = _process_inline(_escape(ordered_match.group(1)))
+            item_text = _process_inline(_escape(ordered_match.group(2)))
             html_parts.append(f'<li style="{S["li"]}">{item_text}</li>')
             i += 1
             continue
 
         # 普通段落
-        if in_list:
-            close_tag = "</ul>" if list_type == "ul" else "</ol>"
-            html_parts.append(close_tag)
-            in_list = False
+        _close_list()
         text = _process_inline(_escape(stripped))
         html_parts.append(f'<p style="{S["p"]}">{text}</p>')
         i += 1
 
-    # 关闭未关闭的列表
-    if in_list:
-        close_tag = "</ul>" if list_type == "ul" else "</ol>"
-        html_parts.append(close_tag)
-
+    _close_list()
     return "\n".join(html_parts)
 
 
 # ------------------------------------------------------------------ #
-#  生成可在浏览器中打开的完整 HTML 页面
+#  HTML 页面模板 (含 Clipboard API 复制)
 # ------------------------------------------------------------------ #
 
 _PAGE_TEMPLATE = """\
@@ -289,7 +298,8 @@ _PAGE_TEMPLATE = """\
 body {{
     background: #f0f0f0;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
-                 'Helvetica Neue', Arial, sans-serif;
+                 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+                 Arial, sans-serif;
 }}
 .toolbar {{
     position: fixed; top: 0; left: 0; right: 0; z-index: 100;
@@ -308,9 +318,13 @@ body {{
 }}
 .btn-copy:hover {{ background: #06ae56; }}
 .btn-copy:active {{ transform: scale(0.97); }}
-.btn-copy-done {{
+.btn-done {{
     background: #999; color: #fff;
 }}
+.btn-src {{
+    background: #1989fa; color: #fff;
+}}
+.btn-src:hover {{ background: #1480ef; }}
 .toolbar .hint {{
     font-size: 13px; color: #888;
 }}
@@ -324,10 +338,13 @@ body {{
 <body>
 
 <div class="toolbar">
-    <button class="btn-copy" id="btnCopy" onclick="copyArticle()">
-        复制全文到剪贴板
+    <button class="btn-copy" id="btnCopy" onclick="copyRichText()">
+        复制到微信编辑器
     </button>
-    <span class="hint">复制后直接粘贴到微信公众号编辑器即可</span>
+    <button class="btn-src" onclick="copyHtmlSource()">
+        复制HTML源码
+    </button>
+    <span class="hint" id="hintText">复制后直接粘贴到微信公众号编辑器即可</span>
 </div>
 
 <div class="container">
@@ -337,34 +354,81 @@ body {{
 </div>
 
 <script>
-function copyArticle() {{
+// 方法1: 使用 Clipboard API 写入 text/html (neurapress 方案)
+// 微信编辑器读取 text/html 格式，保留排版和图片
+async function copyRichText() {{
+    const el = document.getElementById('article');
+    const btn = document.getElementById('btnCopy');
+    const hint = document.getElementById('hintText');
+
+    const htmlContent = el.innerHTML;
+    const plainText = el.innerText || '';
+
+    try {{
+        // 优先使用 Clipboard API + ClipboardItem
+        await navigator.clipboard.write([
+            new ClipboardItem({{
+                'text/html': new Blob([htmlContent], {{ type: 'text/html' }}),
+                'text/plain': new Blob([plainText], {{ type: 'text/plain' }})
+            }})
+        ]);
+        showSuccess(btn, hint);
+    }} catch (e1) {{
+        // 降级方案: 选中内容后 execCommand
+        try {{
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            const ok = document.execCommand('copy');
+            sel.removeAllRanges();
+            if (ok) {{
+                showSuccess(btn, hint);
+            }} else {{
+                showFallback(btn, hint);
+            }}
+        }} catch (e2) {{
+            showFallback(btn, hint);
+        }}
+    }}
+}}
+
+// 方法2: 复制 HTML 源码 (wxmp 方案)
+// 可在微信编辑器的 HTML 模式粘贴
+function copyHtmlSource() {{
+    const el = document.getElementById('article');
+    const hint = document.getElementById('hintText');
+    navigator.clipboard.writeText(el.innerHTML).then(() => {{
+        hint.textContent = 'HTML 源码已复制！可在微信编辑器 HTML 模式粘贴';
+        setTimeout(() => {{
+            hint.textContent = '复制后直接粘贴到微信公众号编辑器即可';
+        }}, 3000);
+    }});
+}}
+
+function showSuccess(btn, hint) {{
+    btn.textContent = '已复制！';
+    btn.className = 'btn-done';
+    hint.textContent = '直接去微信公众号编辑器 Ctrl+V 粘贴即可，图片和格式都会保留';
+    setTimeout(() => {{
+        btn.textContent = '复制到微信编辑器';
+        btn.className = 'btn-copy';
+        hint.textContent = '复制后直接粘贴到微信公众号编辑器即可';
+    }}, 4000);
+}}
+
+function showFallback(btn, hint) {{
+    // 手动选中内容让用户 Ctrl+C
     const el = document.getElementById('article');
     const range = document.createRange();
     range.selectNodeContents(el);
     const sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(range);
-
-    let ok = false;
-    try {{
-        ok = document.execCommand('copy');
-    }} catch(e) {{}}
-
-    sel.removeAllRanges();
-
-    const btn = document.getElementById('btnCopy');
-    if (ok) {{
-        btn.textContent = '已复制！可以粘贴到微信编辑器了';
-        btn.className = 'btn-copy-done';
-        setTimeout(() => {{
-            btn.textContent = '复制全文到剪贴板';
-            btn.className = 'btn-copy';
-        }}, 3000);
-    }} else {{
-        // 降级：全选内容，提示手动复制
-        btn.textContent = '请按 Ctrl+C 手动复制选中内容';
-        btn.className = 'btn-copy-done';
-    }}
+    hint.textContent = '已选中全文，请按 Ctrl+C 复制，然后粘贴到微信编辑器';
+    btn.textContent = '请手动 Ctrl+C';
+    btn.className = 'btn-done';
 }}
 </script>
 
@@ -372,21 +436,16 @@ function copyArticle() {{
 </html>"""
 
 
+# ------------------------------------------------------------------ #
+#  公开 API
+# ------------------------------------------------------------------ #
+
 def generate_wechat_preview_html(
     markdown_text: str,
     image_paths: list[str] | None = None,
     image_urls: dict[str, str] | None = None,
 ) -> str:
-    """生成完整的微信预览 HTML 页面
-
-    Args:
-        markdown_text: Markdown 文章
-        image_paths: 本地图片路径列表
-        image_urls: {本地路径: CDN URL} 映射
-
-    Returns:
-        完整 HTML 页面字符串
-    """
+    """生成完整的微信预览 HTML 页面"""
     article_html = md_to_wechat_html(markdown_text, image_paths, image_urls)
     return _PAGE_TEMPLATE.format(
         section_style=S["section"],
@@ -400,17 +459,7 @@ def save_wechat_preview(
     image_urls: dict[str, str] | None = None,
     output_path: str | None = None,
 ) -> str:
-    """生成微信预览 HTML 并保存到文件
-
-    Args:
-        markdown_text: Markdown 文章
-        image_paths: 本地图片路径列表
-        image_urls: {本地路径: CDN URL} 映射
-        output_path: 保存路径，None 则使用临时文件
-
-    Returns:
-        保存的文件路径
-    """
+    """生成微信预览 HTML 并保存到文件，返回文件路径"""
     page_html = generate_wechat_preview_html(
         markdown_text, image_paths, image_urls,
     )
