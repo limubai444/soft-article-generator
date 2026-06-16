@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "soft-article-generator"
+version = "1.0.0"
+description = "AI驱动的软文生成工具 - 结合视觉AI和文本AI自动生成自然营销文章"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = [
+    "openai>=1.0.0",
+    "Pillow>=10.0.0",
+    "customtkinter>=5.2.0",
+    "python-dotenv>=1.0.0",
+    "qiniu>=7.12.0",
+]
+
+[project.scripts]
+soft-article-generator = "soft_article_generator.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
